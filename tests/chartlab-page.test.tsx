@@ -1,6 +1,6 @@
 import { SITE_URL } from '@/seo/site-url'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 
 // The app times out after a configurable wait; each test sets how long.
 let timeoutMs = 60_000
@@ -30,31 +30,22 @@ beforeEach(() => {
 })
 afterEach(() => {
   window.matchMedia = realMatchMedia
-  removeFakeFullscreen()
 })
 
-/** jsdom has no Fullscreen API: stand one in, and let a test say which element is full screen. */
-function fakeFullscreen(supported = true) {
-  let current: Element | null = null
-  const request = vi.fn(function (this: Element) {
-    current = this
-    document.dispatchEvent(new Event('fullscreenchange'))
-    return Promise.resolve()
-  })
-  const exit = vi.fn(() => {
-    current = null
-    document.dispatchEvent(new Event('fullscreenchange'))
-    return Promise.resolve()
-  })
-  Object.defineProperty(document, 'fullscreenEnabled', { configurable: true, get: () => supported })
-  Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => current })
-  Object.defineProperty(document, 'exitFullscreen', { configurable: true, value: exit })
-  Object.defineProperty(HTMLElement.prototype, 'requestFullscreen', { configurable: true, value: request })
-  return { request, exit }
-}
-function removeFakeFullscreen() {
-  for (const k of ['fullscreenEnabled', 'fullscreenElement', 'exitFullscreen']) Reflect.deleteProperty(document, k)
-  Reflect.deleteProperty(HTMLElement.prototype, 'requestFullscreen')
+/** The visitor's system theme, switchable while the page is open: with no header on the app page, that is how its theme changes. */
+function systemTheme() {
+  const listeners = new Set<(e: MediaQueryListEvent) => void>()
+  window.matchMedia = ((query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addEventListener: (_: string, fn: (e: MediaQueryListEvent) => void) => void (query.includes('prefers-color-scheme') && listeners.add(fn)),
+    removeEventListener: (_: string, fn: (e: MediaQueryListEvent) => void) => void listeners.delete(fn),
+    addListener() {},
+    removeListener() {},
+    dispatchEvent: () => false,
+  })) as never
+  return (dark: boolean) => act(() => listeners.forEach((fn) => fn({ matches: dark } as MediaQueryListEvent)))
 }
 
 async function openPage(path: string) {
@@ -93,14 +84,14 @@ describe.each(LANGS)('/%s/chartlab', (lang) => {
     expect(new URL(frame.getAttribute('src')!).searchParams.get('theme')).toBe('dark')
   })
 
-  it('credits Vela, and offers no "new tab" link while the app is running: two copies would overwrite each other\'s saved data', async () => {
-    fakeFullscreen()
+  // The Vela attribution is the mark the app draws on its own chart (see the README), so the page adds nothing.
+  it('shows the app alone: no header, no footer, no bar or links of its own', async () => {
     await openPage(`/${lang}/chartlab`)
-    const main = screen.getByRole('main')
-    expect(within(main).queryByRole('link', { name: c.openNewTab })).toBeNull()
-    const credit = within(main).getByRole('link', { name: new RegExp(c.credit.replace(/[()]/g, '\\$&')) })
-    expect(credit).toHaveAttribute('href', 'https://velacharts.dev')
-    expect(c.credit).toMatch(/Vela/)
+    expect(screen.queryByRole('banner')).toBeNull()
+    expect(screen.queryByRole('contentinfo')).toBeNull()
+    // not even "open in a new tab" while the app is running: two copies would overwrite each other's saved data
+    expect(screen.queryByRole('link')).toBeNull()
+    expect(screen.queryByRole('button')).toBeNull()
   })
 
   it('emits absolute hreflang alternates and a self-referencing canonical', async () => {
@@ -113,44 +104,18 @@ describe.each(LANGS)('/%s/chartlab', (lang) => {
   })
 })
 
-describe('full screen', () => {
-  it('puts the whole page section, header included, in full screen, so the way out and the Vela credit stay on screen', async () => {
-    const { request, exit } = fakeFullscreen()
-    const { frame } = await openPage('/en/chartlab')
-    const c = getContent('en').chartlabPage
-    const section = frame.closest('section')!
-    fireEvent.click(await screen.findByRole('button', { name: c.fullscreen }))
-    expect(request).toHaveBeenCalledTimes(1)
-    expect(request.mock.contexts[0]).toBe(section)
-    expect(section.contains(screen.getByRole('button', { name: c.exitFullscreen }))).toBe(true)
-    expect(within(section).getByRole('link', { name: new RegExp(c.credit.replace(/[()]/g, '\\$&')) })).toBeInTheDocument()
-    // the same button now leaves full screen
-    fireEvent.click(await screen.findByRole('button', { name: c.exitFullscreen }))
-    expect(exit).toHaveBeenCalledTimes(1)
-    expect(await screen.findByRole('button', { name: c.fullscreen })).toBeInTheDocument()
-  })
-
-  it('follows the browser: leaving with Esc puts the label back', async () => {
-    const { request } = fakeFullscreen()
-    const { frame } = await openPage('/id/chartlab')
-    const c = getContent('id').chartlabPage
-    fireEvent.click(await screen.findByRole('button', { name: c.fullscreen }))
-    expect(request).toHaveBeenCalled()
-    await screen.findByRole('button', { name: c.exitFullscreen })
-    act(() => {
-      Reflect.deleteProperty(document, 'fullscreenElement') // the browser left full screen by itself
-      Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => null })
-      document.dispatchEvent(new Event('fullscreenchange'))
-    })
-    expect(await screen.findByRole('button', { name: c.fullscreen })).toBeInTheDocument()
-    expect(frame).toBeInTheDocument()
-  })
-
-  it('shows no button where the browser cannot do it (some phones), rather than one that does nothing', async () => {
-    fakeFullscreen(false)
-    await openPage('/en/chartlab')
-    const c = getContent('en').chartlabPage
-    expect(screen.queryByRole('button', { name: c.fullscreen })).toBeNull()
+describe('the header and footer', () => {
+  it('leave when the visitor opens the app from the landing, and come back with the landing', async () => {
+    const { router } = await renderWithRouter('/en')
+    expect(screen.getByRole('banner')).toBeInTheDocument()
+    expect(screen.getByRole('contentinfo')).toBeInTheDocument()
+    await act(() => router.navigate({ to: '/$lang/chartlab', params: { lang: 'en' } }))
+    await waitFor(() => expect(document.querySelector('iframe')).not.toBeNull())
+    expect(screen.queryByRole('banner')).toBeNull()
+    expect(screen.queryByRole('contentinfo')).toBeNull()
+    await act(() => router.navigate({ to: '/$lang', params: { lang: 'en' } }))
+    expect(await screen.findByRole('banner')).toBeInTheDocument()
+    expect(screen.getByRole('contentinfo')).toBeInTheDocument()
   })
 })
 
@@ -182,36 +147,33 @@ describe('the loading overlay', () => {
 
 describe('keeping the app in step with the page', () => {
   it('tells the app when the theme changes, addressed to its origin only', async () => {
+    const setSystemDark = systemTheme()
     const { frame, sendReady } = await openPage('/id/chartlab')
     const post = vi.spyOn(frame.contentWindow!, 'postMessage')
     await sendReady()
     post.mockClear()
-    const toggle = Array.from(document.querySelectorAll('header button')).find((b) => /theme|tema/i.test(b.getAttribute('aria-label') ?? '')) as HTMLButtonElement
-    fireEvent.click(toggle) // system -> light
-    fireEvent.click(toggle) // light -> dark
+    setSystemDark(true)
     await waitFor(() => expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: 'chartlab:set', theme: 'dark' }), APP_ORIGIN))
     for (const call of post.mock.calls) expect(call[1]).not.toBe('*')
   })
 
   it('keeps the fallback "open in a new tab" link in step with the theme as it changes', async () => {
     timeoutMs = 30
+    const setSystemDark = systemTheme()
     const { overlay } = await openPage('/id/chartlab')
     await waitFor(() => expect(overlay().dataset.state).toBe('failed'))
     const link = () => new URL(within(overlay()).getByRole('link', { name: getContent('id').chartlabPage.openNewTab }).getAttribute('href')!)
     expect(link().searchParams.get('theme')).toBe('light')
-    const toggle = Array.from(document.querySelectorAll('header button')).find((b) => /theme|tema/i.test(b.getAttribute('aria-label') ?? '')) as HTMLButtonElement
-    fireEvent.click(toggle)
-    fireEvent.click(toggle) // -> dark
+    setSystemDark(true)
     await waitFor(() => expect(link().searchParams.get('theme')).toBe('dark'))
   })
 
   it('tells the app when the language changes, without reloading it', async () => {
-    const { frame, sendReady } = await openPage('/id/chartlab')
+    const { frame, sendReady, router } = await openPage('/id/chartlab')
     const post = vi.spyOn(frame.contentWindow!, 'postMessage')
     await sendReady()
     post.mockClear()
-    const header = screen.getByRole('banner')
-    fireEvent.click(within(header).getByRole('link', { name: 'EN' }))
+    await act(() => router.navigate({ to: '/$lang/chartlab', params: { lang: 'en' } }))
     await waitFor(() => expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: 'chartlab:set', lang: 'en' }), APP_ORIGIN))
     expect(document.querySelector('iframe')).toBe(frame) // same element: no reload
   })

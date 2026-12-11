@@ -66,5 +66,6 @@ language in step over `postMessage` (see `src/lib/chartlab-embed.ts`).
   then start this site with `VITE_CHARTLAB_URL=http://localhost:5192 npm run dev`. The app only accepts being
   framed from `http://localhost:3000` and `https://*.vercel.app`; a custom production domain for this site must be
   added to `ALLOWED_PARENTS` (`app/embed.ts`) and to `frame-ancestors` (`vercel.json`) in `market-chart`.
-- **Vela attribution:** the chart carries a visible Vela watermark and the page links to velacharts.dev. Keep both
-  (Apache-2.0 NOTICE).
+- **Full window:** `/{lang}/chartlab` has no header, footer or bar of its own; the app fills the window.
+- **Vela attribution:** the app draws a visible Vela mark on its chart, which is what the Apache-2.0 NOTICE asks for.
+  The page adds no link of its own, so keep that mark on in the app and put nothing over it.
